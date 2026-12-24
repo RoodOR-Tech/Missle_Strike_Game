@@ -125,6 +125,16 @@
       .hud-item { font-size: 12px; }
       .hud-btn { width: 30px; height: 30px; font-size: 13px; }
     }
+    #arsenal {position:fixed;bottom:6px;display:flex;gap:6px;width:min(96%,460px)}
+    #arsenal button,dialog button {flex:1;min-height:42px;border:1px solid #338596;background:#051628;color:#86eafa;font:bold 13px monospace;border-radius:7px;cursor:pointer}
+    #arsenal [aria-pressed=true],dialog button:hover {color:#001c20;background:#52f3ce}
+    #arsenal button:disabled {opacity:.55}
+    dialog {margin:auto;background:#061527;color:#95ffdd;border:1px solid #38cda4;padding:22px;border-radius:14px;text-align:center;width:min(94%,360px)}
+    dialog::backdrop {background:#010517dc}
+    dialog button {display:block;width:100%;margin-top:12px}
+    dialog p {margin:10px 0;color:#b6d5e7}
+    #overlay {overflow:auto;justify-content:safe center;touch-action:pan-y;padding:14px;text-align:center}
+    @media(max-width:380px){.life-icon{font-size:12px} #hud,.hud-buttons{gap:3px}}
   </style>
 </head>
 <body>
@@ -151,14 +161,26 @@
   </div>
 </div>
 <canvas id="canvas"></canvas>
+<div id="arsenal">
+  <button id="single" aria-pressed="true">SINGLE ∞</button>
+  <button id="salvo" aria-pressed="false">SALVO ×3</button>
+  <button id="guard" disabled>SHIELD ×1</button>
+</div>
+<dialog id="upgrade">
+  <h2 id="cleared"></h2>
+  <p>Choose one upgrade for the next wave</p>
+  <button id="boost">Faster interceptors · +35%</button>
+  <button id="blast">Larger blasts · +30%</button>
+  <button id="armor">Extra shields · +2</button>
+</dialog>
 <div id="overlay">
   <h1>MISSILE STRIKE</h1>
   <div class="subtitle">INTERCEPT &amp; DEFEND</div>
   <div class="info">
     TAP the screen to fire interceptors.<br>
-    Protect your cities from incoming missiles.<br>
-    Chain kills with one blast for bonus points.<br>
-    Each city destroyed = 1 life lost.
+    Select SALVO for a three-shot spread.<br>
+    Shields automatically block city hits.<br>
+    Destroy gold carriers before they split.
   </div>
   <div id="finalScore" class="score-display" style="display:none"></div>
   <div id="bestScore" class="best-display"></div>
@@ -287,10 +309,44 @@ function initCities() {
   aliveCityCount = CITY_COUNT;
 }
 
-function startWave() {
+const single = document.getElementById('single'), salvo = document.getElementById('salvo');
+const guard = document.getElementById('guard'), upgrade = document.getElementById('upgrade');
+let spread = false, ammo = 3, shields = 1, boost = 1, blastScale = 1;
+function selectWeapon(useSpread) {
+  spread = useSpread && ammo > 0;
+  single.setAttribute('aria-pressed', !spread);
+  salvo.setAttribute('aria-pressed', spread);
+  salvo.textContent = 'SALVO ×' + ammo;
+  salvo.disabled = !ammo;
+  guard.textContent = 'SHIELD ×' + shields;
+}
+single.onclick = () => selectWeapon(false);
+salvo.onclick = () => selectWeapon(true);
+upgrade.oncancel = e => e.preventDefault();
+upgrade.onclick = e => {
+  if (e.target.tagName !== 'BUTTON') return;
+  upgrade.close();
+  wave++;
+  waveDisplay.textContent = wave;
+  startWave(e.target.id);
+  paused = false;
+  resumeLoop();
+};
+
+function startWave(choice) {
+  ammo = 3;
+  shields = choice === 'armor' ? 3 : 1;
+  boost = choice === 'boost' ? 1.35 : 1;
+  blastScale = choice === 'blast' ? 1.3 : 1;
+  selectWeapon(false);
   missilesLeftThisWave = 8 + wave * 2;
   spawnTimer = 0;
-  announce(`WAVE ${wave}`);
+  announce(wave % 5 === 0 ? 'CARRIER WAVE' : `WAVE ${wave}`);
+  if (wave % 5 === 0) {
+    spawnIncoming();
+    Object.assign(incomingMissiles.at(-1), {carrier:true, color:'#ffd659', speed:1.25 + wave*.06});
+    missilesLeftThisWave--;
+  }
   if (wave > 1) sfxWave();
 }
 
@@ -318,9 +374,11 @@ function spawnIncoming() {
 }
 
 function fireMissile(tx, ty) {
-  playerMissiles.push({
-    x: LAUNCHER_X, y: LAUNCHER_Y - 16, tx, ty,
-    speed: 6 + wave * 0.2, trail: [], trailHead: 0, friendly: true,
+  const offsets = spread ? [-52, 0, 52] : [0];
+  if (spread) { ammo--; selectWeapon(true); }
+  for (const offset of offsets) playerMissiles.push({
+    x: LAUNCHER_X, y: LAUNCHER_Y - 16, tx:Math.max(0, Math.min(W, tx + offset)), ty,
+    speed: (6 + wave * 0.2) * boost, trail: [], trailHead: 0, friendly: true,
   });
   sfxFire();
 }
@@ -348,6 +406,7 @@ function appendTrail(m, maxLen) {
 function shake(mag, frames) { shakeMag = Math.max(shakeMag, mag); shakeTimer = Math.max(shakeTimer, frames); }
 
 function update() {
+  for (const city of cities) if (city.burnTimer > 0) city.burnTimer--;
   if (missilesLeftThisWave > 0) {
     spawnTimer++;
     if (spawnTimer >= getSpawnInterval()) {
@@ -362,7 +421,12 @@ function update() {
       let hit = null;
       for (let c = 0; c < cities.length; c++)
         if (cities[c].alive && Math.abs(cities[c].x - m.tx) < 30) { hit = cities[c]; break; }
-      if (hit) {
+      if (hit && shields) {
+        shields--;
+        selectWeapon(spread);
+        createExplosion(hit.x, GROUND_Y - 20, 56, '#49eaff', true);
+        addPopup(hit.x, GROUND_Y - 54, 'BLOCK', '#49eaff');
+      } else if (hit) {
         hit.alive = false; hit.burnTimer = 180; aliveCityCount--; lives--;
         updateLivesDisplay();
         createExplosion(m.tx, GROUND_Y, 55, '#ff4400', false, true);
@@ -379,13 +443,22 @@ function update() {
       if (lives <= 0) { endGame(); return; }
       continue;
     }
+    if (m.carrier && m.y >= GROUND_Y * .42) {
+      incomingMissiles.splice(i, 1);
+      for (const city of cities) {
+        if (city.alive) incomingMissiles.push({...m, carrier:false, tx:city.x, ty:GROUND_Y,
+          speed:m.speed * 1.6, trail:[], trailHead:0, color:'#ff7850'});
+      }
+      addPopup(m.x, m.y, 'SPLIT', '#ffd659');
+      continue;
+    }
     appendTrail(m, 22);
     const dist = Math.sqrt(distSq), inv = m.speed / dist;
     m.x += dx * inv; m.y += dy * inv;
   }
   for (let i = playerMissiles.length - 1; i >= 0; i--) {
     const m = playerMissiles[i], dx = m.tx - m.x, dy = m.ty - m.y, distSq = dx*dx + dy*dy;
-    if (distSq < m.speed * m.speed) { createExplosion(m.x, m.y, 45, '#00ffcc', true); playerMissiles.splice(i, 1); continue; }
+    if (distSq < m.speed * m.speed) { createExplosion(m.x, m.y, 45 * blastScale, '#00ffcc', true); playerMissiles.splice(i, 1); continue; }
     appendTrail(m, 14);
     const dist = Math.sqrt(distSq), inv = m.speed / dist;
     m.x += dx * inv; m.y += dy * inv;
@@ -399,7 +472,7 @@ function update() {
         createExplosion(m.x, m.y, 28, '#ffdd00', true);
         incomingMissiles.splice(i, 1);
         exp.kills++;
-        const points = 10 * wave * exp.kills;
+        const points = (m.carrier ? 100 : 10) * wave * exp.kills;
         score += points; scoreDisplay.textContent = score;
         addPopup(m.x, m.y - 12, exp.kills > 1 ? `+${points} x${exp.kills}` : `+${points}`,
           exp.kills > 1 ? '#ffdd44' : '#00ffcc');
@@ -412,11 +485,13 @@ function update() {
     e.r += (e.maxR - e.r) * 0.12; e.ring += 2; e.alpha -= 0.022;
     if (e.alpha <= 0) explosions.splice(i, 1);
   }
-  for (let i = particles.length - 1; i >= 0; i--) {
+  let live = 0;
+  for (let i = 0; i < particles.length; i++) {
     const p = particles[i];
     p.x += p.vx; p.y += p.vy; p.vy += 0.08; p.life -= p.decay;
-    if (p.life <= 0) particles.splice(i, 1);
+    if (p.life > 0) particles[live++] = p;
   }
+  particles.length = live;
   for (let i = popups.length - 1; i >= 0; i--) {
     const p = popups[i];
     p.y -= 0.6; p.life -= 0.016;
@@ -426,12 +501,30 @@ function update() {
     const bonus = aliveCityCount * 50;
     score += bonus; scoreDisplay.textContent = score;
     if (bonus > 0) addPopup(W / 2, H * 0.35, `CITY BONUS +${bonus}`, '#00ff88');
-    wave++; waveDisplay.textContent = wave;
-    startWave();
+    paused = true;
+    document.getElementById('cleared').textContent = 'Wave ' + wave + ' clear · +' + bonus;
+    playerMissiles.length = explosions.length = particles.length = popups.length = 0;
+    upgrade.showModal();
   }
   if (announceTimer > 0) announceTimer--;
   if (shakeTimer > 0) { shakeTimer--; if (shakeTimer === 0) shakeMag = 0; }
   for (let i = 0; i < stars.length; i++) stars[i].twinkle += stars[i].speed;
+}
+
+// Rasterize the glowing windows once for all surviving cities.
+const citySprite = document.createElement('canvas');
+citySprite.width = 48;
+citySprite.height = 46;
+{
+  const ctx = citySprite.getContext('2d');
+  const bx = 8, by = 38;
+  ctx.fillStyle = '#224422';
+  ctx.fillRect(bx, by - 24, 10, 24); ctx.fillRect(bx + 12, by - 18, 10, 18); ctx.fillRect(bx + 22, by - 30, 10, 30);
+  ctx.fillStyle = '#aaff88'; ctx.shadowColor = '#00ff44'; ctx.shadowBlur = 4;
+  for (let wy = by - 20; wy < by - 2; wy += 6) {
+    ctx.fillRect(bx + 2, wy, 3, 3); ctx.fillRect(bx + 14, wy, 3, 3); ctx.fillRect(bx + 24, wy, 3, 3);
+  }
+  ctx.shadowBlur = 0;
 }
 
 function draw() {
@@ -463,7 +556,6 @@ function draw() {
       const bx = city.x - 14, by = GROUND_Y - 8;
       ctx.fillRect(bx, by, 28, 8); ctx.fillRect(bx + 4, by - 4, 10, 4);
       if (city.burnTimer > 0) {
-        city.burnTimer--;
         ctx.globalAlpha = (city.burnTimer / 180) * 0.8;
         ctx.fillStyle = `rgb(255,${80 + (Math.random() * 80) | 0},0)`;
         ctx.beginPath(); ctx.arc(city.x, by - 2, 6 + Math.random() * 4, 0, TAU); ctx.fill();
@@ -471,14 +563,12 @@ function draw() {
       }
       continue;
     }
-    const bx = city.x - 16, by = GROUND_Y - 4;
-    ctx.fillStyle = '#224422';
-    ctx.fillRect(bx, by - 24, 10, 24); ctx.fillRect(bx + 12, by - 18, 10, 18); ctx.fillRect(bx + 22, by - 30, 10, 30);
-    ctx.fillStyle = '#aaff88'; ctx.shadowColor = '#00ff44'; ctx.shadowBlur = 4;
-    for (let wy = by - 20; wy < by - 2; wy += 6) {
-      ctx.fillRect(bx + 2, wy, 3, 3); ctx.fillRect(bx + 14, wy, 3, 3); ctx.fillRect(bx + 24, wy, 3, 3);
+    if (shields) {
+      ctx.strokeStyle = '#59eaff88';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.ellipse(city.x, GROUND_Y-4, 22, 38, 0, Math.PI, TAU); ctx.stroke();
     }
-    ctx.shadowBlur = 0;
+    ctx.drawImage(citySprite, city.x - 24, GROUND_Y - 42);
   }
   const lx = LAUNCHER_X, ly = LAUNCHER_Y;
   ctx.fillStyle = '#224455'; ctx.fillRect(lx - 22, ly - 8, 44, 12);
@@ -489,7 +579,11 @@ function draw() {
   for (let i = 0; i < incomingMissiles.length; i++) {
     const m = incomingMissiles[i]; drawTrail(m, m.color, 0.6, 2);
     ctx.fillStyle = m.color; ctx.shadowColor = m.color; ctx.shadowBlur = 12;
-    ctx.beginPath(); ctx.arc(m.x, m.y, 4, 0, TAU); ctx.fill();
+    ctx.beginPath(); ctx.arc(m.x, m.y, m.carrier ? 9 : 4, 0, TAU); ctx.fill();
+    if (m.carrier) {
+      ctx.strokeStyle = m.color; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(m.x, m.y, 15, 0, TAU); ctx.stroke();
+    }
   }
   ctx.shadowBlur = 0;
   ctx.strokeStyle = '#00eeff'; ctx.lineWidth = 1.5; ctx.globalAlpha = 0.8;
@@ -513,6 +607,11 @@ function draw() {
     grad.addColorStop(0, 'rgba(255,255,220,0.95)'); grad.addColorStop(0.3, e.color); grad.addColorStop(1, 'rgba(0,0,0,0)');
     ctx.fillStyle = grad; ctx.shadowColor = e.color; ctx.shadowBlur = 20;
     ctx.beginPath(); ctx.arc(e.x, e.y, e.r, 0, TAU); ctx.fill(); ctx.shadowBlur = 0;
+    if (e.maxR >= 45) {
+      ctx.globalAlpha = e.alpha ** 3;
+      ctx.strokeStyle = '#fff'; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.arc(e.x, e.y, e.r*.75, 0, TAU); ctx.stroke();
+    }
     ctx.globalAlpha = e.alpha * 0.5; ctx.strokeStyle = e.color; ctx.lineWidth = 2;
     ctx.beginPath(); ctx.arc(e.x, e.y, e.ring, 0, TAU); ctx.stroke();
   }
@@ -540,7 +639,7 @@ function draw() {
     ctx.fillText(announceText, W / 2, H * 0.28);
     ctx.shadowBlur = 0; ctx.globalAlpha = 1;
   }
-  if (paused && gameRunning) {
+  if (paused && gameRunning && !upgrade.open) {
     ctx.fillStyle = 'rgba(0,0,0,0.55)'; ctx.fillRect(0, 0, W, H);
     ctx.fillStyle = '#00ff88'; ctx.shadowColor = '#00ff88'; ctx.shadowBlur = 20;
     ctx.font = 'bold 32px "Courier New", monospace'; ctx.textAlign = 'center';
@@ -554,6 +653,7 @@ function draw() {
 
 function drawTrail(m, color, alpha, width) {
   const trail = m.trail, n = trail.length; if (n < 2) return;
+  ctx.shadowBlur = 0;
   ctx.strokeStyle = color;
   for (let k = 1; k < n; k++) {
     const i0 = (m.trailHead + k - 1) % n, i1 = (m.trailHead + k) % n, t = k / n;
@@ -563,22 +663,42 @@ function drawTrail(m, color, alpha, width) {
   ctx.globalAlpha = 1;
 }
 
-let raf;
-function loop() {
-  if (!gameRunning) return;
-  if (!paused) update();
+// Keep the original 60 Hz simulation independent of display refresh rate.
+const STEP_MS = 1000 / 60;
+let raf, lastTime, elapsed;
+function resumeLoop() {
+  lastTime = performance.now();
+  elapsed = 0;
   draw();
   raf = requestAnimationFrame(loop);
 }
 
+function loop(now) {
+  if (!gameRunning || paused) return;
+  // Bound catch-up work after a stall.
+  elapsed += Math.max(0, Math.min(now - lastTime, STEP_MS * 6));
+  lastTime = now;
+  if (elapsed + 1e-6 >= STEP_MS) {
+    do {
+      update();
+      elapsed -= STEP_MS;
+    } while (gameRunning && !paused && elapsed + 1e-6 >= STEP_MS);
+    draw();
+  }
+  if (gameRunning && !paused) raf = requestAnimationFrame(loop);
+}
+
 function startGame() {
+  if (gameRunning) return;
+  cancelAnimationFrame(raf);
   ensureAudio();
+  shakeTimer = shakeMag = 0;
   score = 0; wave = 1; lives = 5; paused = false;
   incomingMissiles.length = playerMissiles.length = explosions.length = particles.length = groundCraters.length = popups.length = 0;
   scoreDisplay.textContent = 0; waveDisplay.textContent = 1;
   initStars(); initCities(); updateLivesDisplay(); startWave();
   overlay.style.display = 'none'; finalScore.style.display = 'none';
-  gameRunning = true; loop();
+  gameRunning = true; resumeLoop();
 }
 
 function endGame() {
@@ -608,8 +728,12 @@ function updateLivesDisplay() {
 }
 
 function togglePause() {
-  if (!gameRunning) return;
+  if (!gameRunning || upgrade.open) return;
   paused = !paused;
+  if (paused) {
+    cancelAnimationFrame(raf);
+    draw();
+  } else resumeLoop();
   pauseBtn.textContent = paused ? '▶' : '⏸';
 }
 
@@ -645,10 +769,20 @@ document.addEventListener('visibilitychange', () => {
 });
 
 resize();
-window.addEventListener('resize', resize);
+window.addEventListener('resize', () => { resize(); draw(); });
 initCities();
 bestScore.textContent = highScore > 0 ? `BEST: ${highScore}` : '';
-(function titleLoop() { if (gameRunning) return; draw(); for (let i = 0; i < stars.length; i++) stars[i].twinkle += stars[i].speed; requestAnimationFrame(titleLoop); })();
+// The title is mostly covered by the menu. Animate stars at 20 fps.
+let titleTime = -Infinity;
+function titleLoop(now) {
+  if (now - titleTime >= 49) {
+    titleTime = now;
+    for (const star of stars) star.twinkle += star.speed * 3;
+    draw();
+  }
+  raf = requestAnimationFrame(titleLoop);
+}
+titleLoop(performance.now());
 </script>
 </body>
 </html>
